@@ -4,7 +4,9 @@ Pre-implementation analysis for [#1831](https://github.com/anton-makarevich/Maka
 non-board render (`unit-preview.png`) for unit cards, squad tiles and the record sheet.
 
 Date: 2026-11-28 · Status: spike verdict — **tonnage-volume scale accepted (Atlas = 100 %), front 10°/0°, 128 px** · Branch:
-`spike/1831-unit-preview-image` · Related:
+`spike/1831-unit-preview-image` · Implemented by `tools/blender/unit-preview.json` + `render.py --preview` +
+`preview.py`, with `MmuxPackager`, `MmuxUnitPackageReader`, `CachedImageService`, `UnitItemControl` and
+`SquadUnitTile` support · Related:
 [#1832](https://github.com/anton-makarevich/MakaMek/issues/1832) (rear view / `views` schema),
 [asset-pipeline.md](../architecture/asset-pipeline.md) §2.5/§4/§5,
 [blender-render-driver.md](../architecture/blender-render-driver.md) §3/§4,
@@ -361,13 +363,16 @@ Rules:
   It is the anchor for a future tint pattern/decal and for any rotation.
 - The UI maps the image into its slot with `Uniform`, then scales the rect by the same factor:
   `s = displayWidth / canvas.width`; `unitDisplayRect = imageOffset + unitRect × s`. The tint/pattern
-  overlay is clipped to `unitDisplayRect` (or its alpha mask), not the whole canvas. This also keeps a
-  future non-square canvas aligned.
+  overlay is cropped to `unitDisplayRect` (or its alpha mask), not the whole canvas. On Avalonia the crop
+  is the mask brush's `SourceRect`/`DestinationRect`, **not** `Visual.Clip`: a clip also becomes the brush's
+  destination bounds, which shrinks the masked image into the clip rect instead of cropping it. This also
+  keeps a future non-square canvas aligned.
 - The existing **solid owner tint** already works from the image alpha mask; the rect makes the anchor
   explicit and is required for a tiled/patterned tint, which cannot infer the unit bounds from transparency
   alone once the pattern ignores alpha.
-- Missing or corrupt `unit-preview.json`: use the PNG with `unitRect = full canvas` and `pivot = canvas
-  centre/bottom`, log a diagnostic, never drop the unit. Missing PNG: no preview, fall back to `unit.png`.
+- Missing or corrupt `unit-preview.json`, or a `canvas` that does not match the PNG size: use the PNG with
+  `unitRect = full canvas` and `pivot = canvas centre/bottom`, log a diagnostic, never drop the unit.
+  Missing PNG: no preview, fall back to `unit.png`.
 - `render-report.json` records the same `preview.unitRect` and `preview.pivot` so a sprite directory is
   self-describing.
 
