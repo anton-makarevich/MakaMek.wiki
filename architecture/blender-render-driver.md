@@ -26,7 +26,8 @@ blender -b --factory-startup -noaudio \
         --preset  presets/board-topdown.json \
         --scale   5.06 \
         --out     artifacts/sprites/AS7 \
-        --clips   Idle,Walk,Run \
+        --clips   Walk,Run \
+        --static-pose Idle \
         --fit --supersample 4 \
         --report  artifacts/sprites/AS7/render-report.json
 ```
@@ -43,7 +44,10 @@ Rules:
 Optional flags: `--engine cycles|eevee`, `--samples N`, `--resolution N`, `--save-blend path`, `--frame N`
 (single output frame, a render smoke test), `--no-outline`, `--device cpu|gpu`, `--lighting
 lights|ambient|flat`, `--fit` (per-model canvas), `--supersample N` (render N× and let the pipeline
-downsample), `--model-yaw degrees` (source-space models; canonical models need `0`).
+downsample), `--model-yaw degrees` (source-space models; canonical models need `0`), `--part-masks`
+(also emit the flat destroyed-part id pass, §3.5), `--part-palette path` (override the bone→part table),
+`--static-pose CLIP` (render one still from that clip's first pose into `frames-static/001.png`, also
+`frames-parts-static/001.png` with `--part-masks`; it is the shipped `unit.png`, not an atlas row).
 
 ## 3. Scene contract
 
@@ -177,6 +181,38 @@ The proposed preset shape:
 
 ---
 
+### 3.5 Destroyed-part ID pass
+
+`--part-masks` renders an additional flat pass into `frames-parts/<clip>/<frame>.png` in the same
+invocation, so it reuses the beauty pass's camera, `--fit` cell, frame schedule and per-clip view. Rules:
+
+- **Classification is data.** A face gets the id of its dominant vertex group; rigged attachments are
+  100 % weighted to their mount joint and inherit that part. The bone→part table lives in
+  `tools/blender/part-palette.json` (`parts[].bones`, glob patterns such as `Hand_Left*`), mirroring
+  `PartLocation` names. `LeftArm`/`RightArm`/`LeftLeg`/`RightLeg` are required; torsos are tint-only.
+- **Arms stay outside the torso.** `Clavicle_*` (the shoulder) maps to the side torso; arm ids start at the
+  upper arm. On top of that, arm faces whose projected vertices are mostly inside the torso footprint
+  (rasterised from the torso faces in the same bind pose) are reclassified as that torso id. The erased
+  arm therefore leaves the shoulder with the body, and the part rect can be used as a weapon-fire origin
+  without overlapping the torso.
+- **Static pose, not an Idle row.** `--static-pose Idle` renders one still into
+  `frames-static/001.png` (and `frames-parts-static/001.png`); `Idle` is never packed as an animation
+  row because its frames are indistinguishable. The static pose is included in the `--fit` measurement
+  and shares the atlas cell.
+- **Flat and exact.** One emission material per id, one sample, no filter, no denoise, no Freestyle,
+  `Standard` view transform, transparent film. A pixel is `(partId, 0, 0)`; ids are spread out so a
+  downsampled/transcoded mask decodes unambiguously.
+- **Visible surface only.** The ID pass renders the same evaluated, posed meshes as the beauty frames,
+  so erasing a leg never punches a hole in the torso behind it.
+- **Report.** `render-report.json.partMasks` records the palette, face counts per part and the vertex
+  groups that matched nothing. A required part with zero faces prints a warning and skips the pass.
+
+The sheet side (`sheet.py`) mode-downsamples the ids, packs `unit-parts.png` with the **same cell grid**
+as `unit-sprites.png` (plus a static cell and common power-of-two padding), writes `unit-parts.json`
+including per-part **rects** in static-cell coordinates (weapon-fire origins, effects), and dilates each
+limb into the background/seam so the sprite's outline does not survive as a ghost. Packaging and the
+runtime fallback are in [asset-pipeline.md](asset-pipeline.md) §4.4/§5.
+
 ## 4. Preset → scene mapping
 
 The preset stays renderer-agnostic in shape; the driver translates the keys it understands and fails loudly on unknown ones (a typo must not silently render the default look).
@@ -248,6 +284,7 @@ tools/blender/
   scene.py             camera / lights / outline / film / animation (actions, pose reset, bounds)
   preset.py            preset → bpy settings, strict unknown-key rejection
   sheet.py             sprite atlas, contact sheet, clips.csv/json and GIF previews (Pillow, stage-2 post)
+  part-palette.json    canonical bone → part table for the destroyed-part ID pass
   board-topdown.json   the preset (the driver's only look/scale input besides --scale)
   README.md            how to run it locally, how to pin the version
 ```

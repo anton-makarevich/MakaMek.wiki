@@ -84,6 +84,10 @@ The game only needs a fixed vocabulary — so the pipeline defines it and every 
 | `Shutdown` | ✘ | no | `UnitStatus.Shutdown` | none on the Atlas (chassis-dependent) |
 | `Destroyed` | ✘ | no | `IsOutOfCommission` | `AS7_Falling_ANI` (91 keys, 3 s) |
 
+`Idle` stays in the canonical model (the 3D client and clip synthesis use it), but the board sprite does
+not ship it as an atlas row: its frames are indistinguishable, so the renderer emits one static pose into
+`unit.png` (`--static-pose Idle`) and only Walk/Run become animated rows.
+
 MW5 also ships first-person (`_FP_`), injury (`_Limp`), turn (`_Turn_`/`_Turning_`), reverse (`_Backward`),
 aim/melee and BlendSpace (`_BLS`) variants. They are *not* aliases of the canonical clips: the inventory
 excludes them by pattern and reports them as `ignored`, never as a silent substitute.
@@ -284,13 +288,13 @@ The look lives in `presets/*.json`, not in code:
     "groundShadow": { "enabled": true, "opacity": 0.25, "blurPx": 6 }
   },
   "clips": {
-    "Idle":       { "frames": 6,  "fps": 8,  "row": 0 },
-    "Walk":       { "frames": 10, "fps": 12, "row": 1 },
-    "Run":        { "frames": 10, "fps": 16, "row": 2 },
-    "ProneEnter": { "frames": 6,  "fps": 12, "row": 4, "view": "prone" },
-    "ProneIdle":  { "frames": 4,  "fps": 4,  "row": 5, "view": "prone" },
-    "StandUp":    { "frames": 7,  "fps": 12, "row": 6, "view": "prone" }
+    "Walk":       { "frames": 10, "fps": 12, "row": 0 },
+    "Run":        { "frames": 10, "fps": 16, "row": 1 },
+    "ProneEnter": { "frames": 6,  "fps": 12, "row": 3, "view": "prone" },
+    "ProneIdle":  { "frames": 4,  "fps": 4,  "row": 4, "view": "prone" },
+    "StandUp":    { "frames": 7,  "fps": 12, "row": 5, "view": "prone" }
   },
+  // Idle is not a row: it ships as the single static unit.png (one --static-pose frame).
   "atlas": { "layout": "rows", "padding": 2, "powerOfTwo": true }
 }
 ```
@@ -382,17 +386,26 @@ Rules that make the loop safe:
 
 ```
 artifacts/sprites/AS7/
-  frames/<clip>/<frame:03>.png   # raw Blender frames (the only thing Blender produces)
-  unit-sprites.png               # atlas, one row per clip (packed by the pipeline, not by Blender)
+  frames/<clip>/<frame:03>.png   # raw Blender clip frames (the only thing Blender produces)
+  frames-static/001.png          # one static pose (unit.png source), not an atlas row
+  frames-parts/<clip>/<frame:03>.png  # flat part-id pass, only with --part-masks
+  frames-parts-static/001.png    # static part-id frame for the unit.png mask cell
+  unit-sprites.png               # atlas, one row per animated clip (packed by the pipeline)
   unit-sprites.json              # frame rects, fps, loop, hold, pivot, per-clip cell + view offset
-  unit.png                       # static Idle frame, already at the 84×72 slot (no resampling)
+  unit-parts.png                 # part-id atlas, same cells/rows as unit-sprites.png + a static cell
+  unit-parts.json                # palette, part rects, rows and the static cell
+  unit.png                       # static pose, drawn 1:1 (no Idle animation row)
   unit-preview.png               # non-board front preview (128×128, luminance-only)
   unit-preview.json              # canvas, unitRect, pivot, view and scale for the tint overlay
-  contact-sheet.png              # every clip/frame in one image, for human review
+  contact-sheet.png              # the static pose + every clip/frame in one image, for human review
   lineup.png                     # (batch only) all chassis at effective scale on a hex grid
   scene.blend                    # optional, --save-blend only: the generated scene, for inspection
   render-report.json             # per-clip frames, Blender version, samples, effectiveScale breakdown, warnings
 ```
+
+`Idle` is deliberately **not** an atlas row. The shipped idle visual is `unit.png`; the driver renders
+one static pose (`--static-pose Idle`, first frame of that action) with the same `--fit` cell as the clips.
+Walk/Run remain the only animated rows.
 
 Division of labour: Blender writes PNG frames and nothing else. All assembly — luminance conversion, atlas
 packing, `unit.png`, contact sheet, previews and reports — is the pipeline's job, which is why the atlas layout
@@ -404,7 +417,7 @@ Animated models use the same entry point with clip selection:
 blender … -P tools/blender/render.py -- \
   --model artifacts/mw5/assemble/AS7-D/AS7-D.animated.glb \
   --scale 5.098 --model-yaw 90 --fit --supersample 4 \
-  --clips Walk --out artifacts/spike/anim/AS7-D --report artifacts/spike/anim/AS7-D/report.json
+  --clips Walk,Run --static-pose Idle --out artifacts/spike/anim/AS7-D --report artifacts/spike/anim/AS7-D/report.json
 
 python tools/blender/sheet.py \
   --frames artifacts/spike/anim/AS7-D/frames --report artifacts/spike/anim/AS7-D/report.json \
@@ -441,6 +454,70 @@ Sprites carry **no hue**. They are a white-to-dark-grey ramp plus alpha, because
 - The preset pins `output.channels = "luminance"` and `viewTransform = "Standard"`: AgX/Filmic deliberately desaturates and tone-maps, which flattens the grey ramp we are trying to control.
 - **Lights are neutral white by contract.** A coloured light would fail the pre-conversion channel check, and converting it away anyway would turn per-channel energy into arbitrary greys. Modelling comes from light intensity and direction, not hue.
 
+#### Destroyed-part masks (limb erasure)
+
+A destroyed arm or leg must disappear from the sprite. Rects alone cannot do it — from a 90° camera the
+limb is partly *under* the torso silhouette — so the optional mask pair carries one **part id per pixel
+of the visible surface**:
+
+```bash
+blender … -P tools/blender/render.py -- --model … --clips Walk,Run --static-pose Idle --part-masks \
+        --out artifacts/sprites/AS7 …
+python tools/blender/sheet.py … --frames-parts artifacts/sprites/AS7/frames-parts --static-frame …/frames-static/001.png
+```
+
+- The ID pass runs in the **same driver invocation** as the beauty frames, so camera, `--fit` cell, frame
+  schedule and per-clip view are identical by construction. It is flat emission (one sample, no filter,
+  no denoise, no Freestyle) with the `Standard` view transform, so each pixel is exactly `(partId, 0, 0)`.
+- Faces are classified by **dominant vertex group** using the canonical bone→part table in
+  [`tools/blender/part-palette.json`](../../tools/blender/part-palette.json) (`parts[].bones`, glob patterns
+  such as `Hand_Left*`), mirroring `PartLocation`. Rigged attachments are 100 % weighted to their mount
+  joint, so a forearm weapon disappears with the arm and a torso hardpoint does not.
+- **Arms are restricted to the outside of the torso.** The `Clavicle_*` (shoulder) bone is mapped to the
+  side torso in the palette; on top of that, an arm face whose projected vertices are mostly inside the
+  torso footprint is reclassified as that torso id (the footprint is rasterised from the torso faces in the
+  same bind pose). Erasing an arm therefore leaves the shoulder with the body, and the arm rect stays
+  outside the torso.
+- Palette names mirror `PartLocation`; ids are data. `LeftArm`, `RightArm`, `LeftLeg`, `RightLeg` are
+  required; torsos are optional tint ids and are never erased. `0` means no part.
+- `unit-parts.png` uses the **same cell grid and coordinates** as `unit-sprites.png`, plus one extra row
+  for the static `unit.png` cell; both atlases are padded to one power-of-two size so a mask coordinate is
+  a sprite coordinate. A static-only package gets the feature before it animates.
+- Each limb id is dilated into its neighbours by 2 px: the Freestyle stroke and the anti-aliased fringe
+  sit outside the flat id, and cutting exactly on the id leaves a ghost outline. The runtime repeats a
+  1 px dilation as a safety net.
+
+```jsonc
+// unit-parts.json
+{
+  "version": 1,
+  "cellWidth": 91, "cellHeight": 94, "padding": 2,
+  "palette": { "LeftArm": 102, "RightArm": 119, "LeftLeg": 153, "RightLeg": 170,
+               "LeftTorso": 17, "CenterTorso": 34, "RightTorso": 51 },
+  // bounding boxes in cell coordinates of the static pose (same space as unit.png / sprite frames),
+  // so gameplay can place weapon-fire origins and effects without walking mask pixels. Rects are
+  // axis-aligned, so concave parts can overlap; the mask pixels themselves do not cross the torso.
+  "rects": {
+    "LeftArm": { "x": 6, "y": 38, "width": 17, "height": 30 },
+    "RightLeg": { "x": 56, "y": 30, "width": 17, "height": 20 }
+  },
+  "animations": { "Walk": { "row": 0, "frames": 10 }, "Run": { "row": 1, "frames": 10 } },
+  "static": { "x": 2, "y": 194, "width": 91, "height": 94 }
+}
+```
+
+At runtime `DestroyedPartMaskResolver` (`MakaMek.Presentation`) maps `IUnit.Parts[loc].IsDestroyed` to
+the hidden ids and a stable damage signature. Side-torso loss already makes the arm report destroyed via
+`DamageTransferPart`, so no rules code is added. `UnitSpriteService` builds **one masked copy of the atlas
+per signature** (cached) and `UnitControl` swaps it on the existing 32 ms poll; playback speed and the
+owner tint are unchanged. A package without the pair, a broken pair, or a mask/sprite size mismatch keeps
+today's art and the whole-unit cross.
+
+**Review gate (AS7-D, static pose + Walk/Run, left arm + right leg erased, 1× on a hex background):** the
+cut reads as "missing" without a status panel; the shoulder stays with the torso (arm restricted to the
+outside), 2 px dilation removes the outline remnant, and a stump/char decal is not needed. Artifacts:
+`artifacts/parts/AS7-D/review/erase-preview.png` (local, not committed).
+
 ### 4.5 CLI
 
 ```bash
@@ -470,6 +547,24 @@ makamek-pipeline pack --model artifacts/models/AS7 --unit data/units/mechs/AS7-D
 `pack` takes the **manifest** as well as the artefacts: `model.json` is the only place `source.licenseStatus` and `volume.correctionScale` live, so without it the tool cannot enforce the §8 refusal or record what it packed. `render-report.json` copies `licenseStatus` + the source URI forward, so a sprite directory is self-describing even when the model directory is gone.
 
 For previews, `pack` copies `unit-preview.png` **only together with** `unit-preview.json`: the JSON carries the canvas, the actual `unitRect` and the pivot, which the UI needs to anchor the tint/pattern overlay. Both are optional; a package without them is valid and keeps its manifest version. A missing or corrupt JSON must fall back to the PNG with a full-canvas rect, never drop the unit.
+
+Destroyed-part masks are a **third optional root-level pair**, `unit-parts.png` + `unit-parts.json`. The
+sprite pair and the mask pair are independent: either, both or neither may be present. `MmuxPackager`
+writes manifest `2.0` when **either** optional pair exists (never `3.0`: a major bump makes older readers
+reject the whole package), and `MmuxUnitPackageReader` reports a warning and falls back for a half or
+corrupt pair without dropping the unit. `--sprites-source` carries both pairs in the per-model folder
+(`<Model>/unit-sprites.*`, `<Model>/unit-parts.*`).
+
+To test a local pack in the game:
+
+1. Build `.mmux` files into a folder (they stay out of `data/` for MW5-derived art, §8).
+2. Settings → asset providers → add a **Filesystem** provider for units pointing at that folder, ordered
+   after the shipped providers so it overrides the same model.
+3. The spike currently enables `FeatureFlags.IsUnitAnimationEnabled` so playback and masks work; set it to
+   `false` to return to the static-only board.
+
+Then destroy one of the unit's arms or a side torso: the limb disappears while the rest of the art,
+health bars and the cross-on-destruction behaviour stay unchanged.
 
 Rule: the pipeline **writes to `artifacts/`**, never to `data/`. Promoting a pack into `data/` is a deliberate, reviewable copy — and for MW5-derived assets, never (see §8).
 
